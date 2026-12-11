@@ -1,0 +1,16 @@
+{
+    "name": "Pie.Voice.Local",
+    "rootNamespace": "Pie.Voice.Local",
+    "references": [
+        "Pie.Runtime"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

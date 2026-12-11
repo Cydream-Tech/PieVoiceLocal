@@ -1,0 +1,34 @@
+{
+  "name": "com.pie.voice.local",
+  "version": "0.1.0",
+  "displayName": "Pie Voice Local (sherpa-onnx)",
+  "description": "Optional cross-platform offline audio capture (miniaudio), streaming ASR, Silero VAD, and neural TTS provider for com.pie.agent powered by native/pie-voice-core + sherpa-onnx. Strictly isolated from com.pie.agent.",
+  "unity": "2022.3",
+  "type": "module",
+  "license": "Apache-2.0",
+  "keywords": [
+    "pie",
+    "voice",
+    "asr",
+    "tts",
+    "vad",
+    "miniaudio",
+    "sherpa-onnx",
+    "offline",
+    "streaming"
+  ],
+  "author": {
+    "name": "Pie Team"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Cydream-Tech/PieVoiceLocal.git"
+  },
+  "dependencies": {
+    "com.pie.agent": "0.1.68"
+  },
+  "scripts": {
+    "install:runtime": "node scripts/install-sherpa-onnx.mjs",
+    "build:core": "node scripts/build-pie-voice-core.mjs"
+  }
+}
