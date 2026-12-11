@@ -116,9 +116,16 @@ namespace Pie.Voice.Local.Editor
             var stagingRoot = Path.Combine(Path.GetTempPath(), "pie-voice-setup-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(stagingRoot);
             var touchedProjectAssets = false;
+            var pendingDesktopPlugins = new List<KeyValuePair<string, string>>();
+            var reloadLocked = false;
 
             try
             {
+                // Prevent background Editor scripts or partial asset writes from triggering
+                // a Unity Domain Reload while async downloads are still in flight.
+                EditorApplication.LockReloadAssemblies();
+                reloadLocked = true;
+
                 Log(onLog, $"Fetching manifest: {options.ManifestUrl}");
                 onProgress?.Invoke("Fetching voice-core-manifest.json...", 0.05f);
                 var manifest = await FetchManifestAsync(options.ManifestUrl, cancellationToken);
@@ -142,7 +149,7 @@ namespace Pie.Voice.Local.Editor
 
                     stepIndex++;
                     if (await InstallDesktopCoreAsync(hostCore, stagingRoot, options.ForceRedownload, p =>
-                        onProgress?.Invoke($"Downloading {hostCore.fileName}...", CalcProgress(stepIndex - 1, totalSteps, p)), onLog, result, cancellationToken))
+                        onProgress?.Invoke($"Downloading {hostCore.fileName}...", CalcProgress(stepIndex - 1, totalSteps, p)), onLog, result, pendingDesktopPlugins, cancellationToken))
                     {
                         touchedProjectAssets = true;
                     }
@@ -152,7 +159,7 @@ namespace Pie.Voice.Local.Editor
                     for (var i = 0; i < runtimes.Count; i++)
                     {
                         if (await InstallDesktopSherpaRuntimeAsync(runtimes[i], stagingRoot, options.ForceRedownload, p =>
-                            onProgress?.Invoke($"Downloading {runtimes[i].id}...", CalcProgress(stepIndex - 1, totalSteps, p)), onLog, result, cancellationToken))
+                            onProgress?.Invoke($"Downloading {runtimes[i].id}...", CalcProgress(stepIndex - 1, totalSteps, p)), onLog, result, pendingDesktopPlugins, cancellationToken))
                         {
                             touchedProjectAssets = true;
                         }
@@ -204,11 +211,17 @@ namespace Pie.Voice.Local.Editor
                     }
                 }
 
-                if (touchedProjectAssets)
+                if (touchedProjectAssets || pendingDesktopPlugins.Count > 0)
                 {
                     onProgress?.Invoke("Importing native plugins into Unity...", 0.95f);
-                    Log(onLog, "Refreshing Unity AssetDatabase...");
+                    Log(onLog, "Refreshing Unity AssetDatabase and configuring PluginImporters...");
                     AssetDatabase.Refresh(ImportAssetOptions.ForceSynchronousImport);
+                    for (var i = 0; i < pendingDesktopPlugins.Count; i++)
+                    {
+                        var pair = pendingDesktopPlugins[i];
+                        AssetDatabase.ImportAsset(pair.Key, ImportAssetOptions.ForceSynchronousImport);
+                        ConfigureDesktopPluginImporter(pair.Key, pair.Value);
+                    }
                 }
 
                 onProgress?.Invoke("Reloading local voice providers...", 0.98f);
@@ -229,6 +242,8 @@ namespace Pie.Voice.Local.Editor
             }
             finally
             {
+                if (reloadLocked)
+                    EditorApplication.UnlockReloadAssemblies();
                 TryDeleteDirectory(stagingRoot);
             }
         }
@@ -244,8 +259,12 @@ namespace Pie.Voice.Local.Editor
 
         private static async Task RunBatchInstallAsync()
         {
+            var batchReloadLocked = false;
             try
             {
+                EditorApplication.LockReloadAssemblies();
+                batchReloadLocked = true;
+
                 var manifestUrl = VoiceCoreManifest.ResolveDefaultManifestUrl();
                 var modelsEnv = Environment.GetEnvironmentVariable("PIE_VOICE_INSTALL_MODELS");
                 var targetEnv = Environment.GetEnvironmentVariable("PIE_VOICE_MODEL_TARGET") ?? "";
@@ -284,6 +303,11 @@ namespace Pie.Voice.Local.Editor
                 }
 
                 var res = await InstallAsync(opts, null, msg => Debug.Log("[PieVoiceSetup] " + msg), CancellationToken.None);
+                if (batchReloadLocked)
+                {
+                    EditorApplication.UnlockReloadAssemblies();
+                    batchReloadLocked = false;
+                }
                 if (!res.Ok)
                 {
                     Debug.LogError("[PieVoiceSetup] PIE-VOICE-LOCAL-SETUP-FAIL: " + res.ErrorMessage);
@@ -296,6 +320,8 @@ namespace Pie.Voice.Local.Editor
             }
             catch (Exception ex)
             {
+                if (batchReloadLocked)
+                    EditorApplication.UnlockReloadAssemblies();
                 Debug.LogError("[PieVoiceSetup] PIE-VOICE-LOCAL-SETUP-FAIL: " + ex);
                 EditorApplication.Exit(1);
             }
@@ -308,6 +334,7 @@ namespace Pie.Voice.Local.Editor
             Action<float> onProgress,
             Action<string> onLog,
             VoiceSetupResult result,
+            List<KeyValuePair<string, string>> pendingDesktopPlugins,
             CancellationToken cancellationToken)
         {
             if (HasPackageBundledPlugin(core.unityPluginDir, core.fileName) && !force)
@@ -324,7 +351,7 @@ namespace Pie.Voice.Local.Editor
             if (!force && File.Exists(targetFile) && VerifyFileSha256Matches(targetFile, core.sha256))
             {
                 Log(onLog, $"Verified existing {pluginDirRel}/{core.fileName} (SHA-256 OK).");
-                ConfigureDesktopPluginImporter($"{pluginDirRel}/{core.fileName}", core.os);
+                pendingDesktopPlugins.Add(new KeyValuePair<string, string>($"{pluginDirRel}/{core.fileName}", core.os));
                 result.SkippedItems.Add(core.fileName);
                 return false;
             }
@@ -342,8 +369,7 @@ namespace Pie.Voice.Local.Editor
                 EnsurePosixExecutable(targetFile);
 
             var assetPath = $"{pluginDirRel}/{core.fileName}";
-            AssetDatabase.ImportAsset(assetPath, ImportAssetOptions.ForceSynchronousImport);
-            ConfigureDesktopPluginImporter(assetPath, core.os);
+            pendingDesktopPlugins.Add(new KeyValuePair<string, string>(assetPath, core.os));
 
             result.InstalledFiles.Add(assetPath);
             Log(onLog, $"Installed {assetPath} (SHA-256 verified).");
@@ -357,6 +383,7 @@ namespace Pie.Voice.Local.Editor
             Action<float> onProgress,
             Action<string> onLog,
             VoiceSetupResult result,
+            List<KeyValuePair<string, string>> pendingDesktopPlugins,
             CancellationToken cancellationToken)
         {
             var sentinelLib = string.Equals(runtime.os, "macos", StringComparison.OrdinalIgnoreCase)
@@ -426,8 +453,7 @@ namespace Pie.Voice.Local.Editor
 
             for (var i = 0; i < copiedAssets.Count; i++)
             {
-                AssetDatabase.ImportAsset(copiedAssets[i], ImportAssetOptions.ForceSynchronousImport);
-                ConfigureDesktopPluginImporter(copiedAssets[i], runtime.os);
+                pendingDesktopPlugins.Add(new KeyValuePair<string, string>(copiedAssets[i], runtime.os));
                 result.InstalledFiles.Add(copiedAssets[i]);
             }
 
